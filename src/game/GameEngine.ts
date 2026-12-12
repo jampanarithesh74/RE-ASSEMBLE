@@ -1906,15 +1906,27 @@ export class GameEngine {
     // 4. Integrate position & resolve collisions
     const prevX = this.playerPos.x;
     const prevZ = this.playerPos.z;
-    this.playerPos.x += this.playerVel.x * dt;
-    this.playerPos.z += this.playerVel.z * dt;
-    this.collisions.resolveHorizontal(this.playerPos, 0.42, 1.45);
+    this.collisions.moveHorizontal(
+      this.playerPos,
+      this.playerVel.x * dt,
+      this.playerVel.z * dt,
+      0.42,
+      1.45,
+      this.playerVel.y <= 0
+    );
 
     if (this.phase === 'tutorial') {
       this.tutMoveAccum += Math.hypot(this.playerPos.x - prevX, this.playerPos.z - prevZ);
     }
 
+    const previousFeetY = this.playerPos.y;
     this.playerPos.y += this.playerVel.y * dt;
+    const verticalCollision = this.collisions.resolveVertical(
+      this.playerPos,
+      previousFeetY,
+      0.42,
+      1.45
+    );
 
     const supportY = this.collisions.getSupportHeight(
       this.playerPos.x,
@@ -1924,7 +1936,16 @@ export class GameEngine {
     );
     const wasGrounded = this.isGrounded;
 
-    if (this.playerPos.y <= supportY + 0.02 && this.playerVel.y <= 0) {
+    if (verticalCollision === 'landed') {
+      if (!wasGrounded && this.playerVel.y < -3.5) {
+        this.sound.playLand();
+      }
+      this.playerVel.y = 0;
+      this.isGrounded = true;
+    } else if (verticalCollision === 'ceiling') {
+      this.playerVel.y = 0;
+      this.isGrounded = false;
+    } else if (this.playerPos.y <= supportY + 0.02 && this.playerVel.y <= 0) {
       if (!wasGrounded && this.playerVel.y < -3.5) {
         this.sound.playLand();
       }

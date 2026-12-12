@@ -133,13 +133,127 @@ export class CollisionWorld {
   }
 
   /**
+   * Advances horizontal movement in collision-sized steps so fast movement
+   * cannot skip through a collider between frames.
+   */
+  public moveHorizontal(
+    pos: THREE.Vector3,
+    deltaX: number,
+    deltaZ: number,
+    radius: number,
+    playerHeight: number,
+    allowStepUp = true
+  ): void {
+    const maxStep = Math.max(radius * 0.5, 0.05);
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(deltaX), Math.abs(deltaZ)) / maxStep));
+    const stepX = deltaX / steps;
+    const stepZ = deltaZ / steps;
+
+    for (let i = 0; i < steps; i++) {
+      pos.x += stepX;
+      pos.z += stepZ;
+      this.resolveHorizontal(pos, radius, playerHeight, allowStepUp);
+    }
+  }
+
+  /**
+   * Resolves vertical crossings against solid tops and undersides.
+   */
+  public resolveVertical(
+    pos: THREE.Vector3,
+    previousFeetY: number,
+    radius: number,
+    playerHeight: number
+  ): 'landed' | 'ceiling' | null {
+    const nextFeetY = pos.y;
+    const epsilon = 1e-4;
+
+    if (nextFeetY < previousFeetY) {
+      let landingY = Number.NEGATIVE_INFINITY;
+      const groundY = groundHeightAt(pos.x, pos.z);
+      if (previousFeetY >= groundY - epsilon && nextFeetY <= groundY) {
+        landingY = groundY;
+      }
+
+      for (let i = 0; i < this.boxes.length; i++) {
+        const b = this.boxes[i];
+        if (b.enabled === false || b.maxY > previousFeetY + epsilon || b.maxY < nextFeetY) continue;
+        const closestX = Math.max(b.minX, Math.min(pos.x, b.maxX));
+        const closestZ = Math.max(b.minZ, Math.min(pos.z, b.maxZ));
+        const dx = pos.x - closestX;
+        const dz = pos.z - closestZ;
+        if (dx * dx + dz * dz <= radius * radius && b.maxY > landingY) {
+          landingY = b.maxY;
+        }
+      }
+
+      for (let i = 0; i < this.cylinders.length; i++) {
+        const c = this.cylinders[i];
+        if (c.enabled === false || c.maxY > previousFeetY + epsilon || c.maxY < nextFeetY) continue;
+        const dx = pos.x - c.x;
+        const dz = pos.z - c.z;
+        const combinedRadius = radius + c.radius;
+        if (dx * dx + dz * dz <= combinedRadius * combinedRadius && c.maxY > landingY) {
+          landingY = c.maxY;
+        }
+      }
+
+      if (Number.isFinite(landingY)) {
+        pos.y = landingY;
+        return 'landed';
+      }
+    } else if (nextFeetY > previousFeetY) {
+      let ceilingY = Number.POSITIVE_INFINITY;
+      const previousHeadY = previousFeetY + playerHeight;
+      const nextHeadY = nextFeetY + playerHeight;
+
+      for (let i = 0; i < this.boxes.length; i++) {
+        const b = this.boxes[i];
+        if (
+          b.enabled === false ||
+          b.minY < previousHeadY - epsilon ||
+          b.minY > nextHeadY ||
+          b.minY >= ceilingY
+        ) continue;
+        const closestX = Math.max(b.minX, Math.min(pos.x, b.maxX));
+        const closestZ = Math.max(b.minZ, Math.min(pos.z, b.maxZ));
+        const dx = pos.x - closestX;
+        const dz = pos.z - closestZ;
+        if (dx * dx + dz * dz <= radius * radius) ceilingY = b.minY;
+      }
+
+      for (let i = 0; i < this.cylinders.length; i++) {
+        const c = this.cylinders[i];
+        if (
+          c.enabled === false ||
+          c.minY < previousHeadY - epsilon ||
+          c.minY > nextHeadY ||
+          c.minY >= ceilingY
+        ) continue;
+        const dx = pos.x - c.x;
+        const dz = pos.z - c.z;
+        const combinedRadius = radius + c.radius;
+        if (dx * dx + dz * dz <= combinedRadius * combinedRadius) ceilingY = c.minY;
+      }
+
+      if (Number.isFinite(ceilingY)) {
+        pos.y = ceilingY - playerHeight;
+        return 'ceiling';
+      }
+    }
+
+    return null;
+  }
+
+  /**
    * Resolves horizontal circle-vs-AABB and circle-vs-cylinder collisions
    * so the player slides smoothly along obstacles.
    */
   public resolveHorizontal(
     pos: THREE.Vector3,
     radius: number,
-    playerHeight: number
+    playerHeight: number,
+    allowStepUp = true
   ): void {
     const feetY = pos.y;
     const headY = pos.y + playerHeight;
@@ -151,7 +265,7 @@ export class CollisionWorld {
         const b = this.boxes[i];
         if (b.enabled === false) continue;
         // Skip if player is cleanly above or below collider
-        if (feetY >= b.maxY - stepAllowance || headY <= b.minY) continue;
+        if ((allowStepUp && b.walkable && feetY >= b.maxY - stepAllowance) || headY <= b.minY) continue;
 
         const closestX = Math.max(b.minX, Math.min(pos.x, b.maxX));
         const closestZ = Math.max(b.minZ, Math.min(pos.z, b.maxZ));
@@ -183,17 +297,21 @@ export class CollisionWorld {
       for (let i = 0; i < this.cylinders.length; i++) {
         const c = this.cylinders[i];
         if (c.enabled === false) continue;
-        if (feetY >= c.maxY - stepAllowance || headY <= c.minY) continue;
+        if ((allowStepUp && c.walkable && feetY >= c.maxY - stepAllowance) || headY <= c.minY) continue;
 
         const dx = pos.x - c.x;
         const dz = pos.z - c.z;
         const minDist = radius + c.radius;
         const distSq = dx * dx + dz * dz;
-        if (distSq < minDist * minDist && distSq > 1e-6) {
-          const dist = Math.sqrt(distSq);
-          const overlap = minDist - dist;
-          pos.x += (dx / dist) * overlap;
-          pos.z += (dz / dist) * overlap;
+        if (distSq < minDist * minDist) {
+          if (distSq > 1e-6) {
+            const dist = Math.sqrt(distSq);
+            const overlap = minDist - dist;
+            pos.x += (dx / dist) * overlap;
+            pos.z += (dz / dist) * overlap;
+          } else {
+            pos.x = c.x + minDist;
+          }
         }
       }
     }
